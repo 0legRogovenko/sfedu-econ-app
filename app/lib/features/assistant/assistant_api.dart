@@ -47,12 +47,16 @@ class DioAssistantApi implements AssistantApi {
   DioAssistantApi(this._dio);
   final Dio _dio;
 
+  // Model generation and the upstream proxy can outlast the read API timeout.
+  static const _receiveTimeout = Duration(seconds: 60);
+
   @override
   Future<AskResult> ask(String question, String deviceId) async {
     try {
       final response = await _dio.post<Map<String, dynamic>>(
         '/api/assistant/ask',
         data: {'question': question, 'device_id': deviceId},
+        options: Options(receiveTimeout: _receiveTimeout),
       );
       // Проверяем тип, а не приводим: `as String` на теле без answer кидал бы
       // TypeError мимо `on DioException` — наружу летело исключение.
@@ -78,6 +82,7 @@ class DioAssistantApi implements AssistantApi {
       final response = await _dio.delete<Map<String, dynamic>>(
         '/api/assistant/data',
         queryParameters: {'device_id': deviceId},
+        options: Options(receiveTimeout: _receiveTimeout),
       );
       return response.statusCode == 200;
     } on DioException {

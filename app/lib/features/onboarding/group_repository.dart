@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api_client.dart';
+import '../../core/release_config.dart';
 
 /// Уровень обучения. Он же говорит, чем подписана группа: у бакалавра — номер,
 /// у магистра — программа.
@@ -70,9 +71,12 @@ String groupNameOf(List<Group> groups, int id) {
 /// соединение и чтение ответа, но системный DNS/сетевой стек на отдельных
 /// Android-устройствах может зависнуть до того, как Dio начнёт одну из этих
 /// фаз. Future-level deadline гарантирует переход онбординга из спиннера в
-/// состояние «Повторить».
+/// состояние «Повторить». Два production-адреса могут потребовать до двух
+/// попыток соединения и получения ответа.
 final groupCatalogTimeoutProvider = Provider<Duration>(
-  (ref) => const Duration(seconds: 15),
+  (ref) => ref.watch(releaseConfigProvider).fallbackApiBaseUrl == null
+      ? const Duration(seconds: 15)
+      : const Duration(seconds: 28),
 );
 
 Future<T> enforceGroupCatalogDeadline<T>(Future<T> request, Duration timeout) =>

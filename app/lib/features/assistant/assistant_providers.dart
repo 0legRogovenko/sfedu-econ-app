@@ -6,18 +6,7 @@ import '../../core/device_id.dart';
 import 'assistant_api.dart';
 import 'assistant_message.dart';
 
-/// Свой Dio: общий настроен под дешёвые JSON-ручки (receiveTimeout 10s),
-/// а модель генерирует ответ дольше — на 10s запрос рвался таймаутом, хотя
-/// бэкенд уже списал вопрос из квоты. 60s покрывают с запасом худший честный
-/// случай бэкенда: он ждёт Anthropic 20s и делает один ретрай (~40s), после
-/// чего отвечает заглушкой. Запас нужен, чтобы дождаться этой заглушки, а не
-/// показать «нужен интернет» при работающей связи.
-final assistantDioProvider = Provider<Dio>((ref) {
-  final shared = ref.watch(dioProvider);
-  return Dio(
-    shared.options.copyWith(receiveTimeout: const Duration(seconds: 60)),
-  );
-});
+final assistantDioProvider = Provider<Dio>((ref) => ref.watch(dioProvider));
 
 final assistantApiProvider = Provider<AssistantApi>(
   (ref) => DioAssistantApi(ref.watch(assistantDioProvider)),

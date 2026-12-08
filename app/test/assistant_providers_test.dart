@@ -244,7 +244,7 @@ void main() {
     expect(api.calls, ['Первый', 'Второй']);
   });
 
-  test('генерация дольше 10s не рвётся таймаутом: у помощника свой Dio',
+  test('генерация дольше 10s не рвётся: запрос помощника ждёт до 60s',
       () async {
     final container = ProviderContainer(
       overrides: [deviceIdProvider.overrideWithValue('dev-42')],
