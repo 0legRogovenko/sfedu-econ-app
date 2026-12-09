@@ -13,8 +13,8 @@ class FakeClient:
         self.result = None
         self.calls = []
 
-    def ask(self, system_prompt, question):
-        self.calls.append((system_prompt, question))
+    def ask(self, references, question):
+        self.calls.append((references, question))
         if self.result is not None:
             return self.result
         return AskResult(text=self.answer, billed=True)
@@ -100,13 +100,116 @@ def test_ask_returns_model_answer_and_logs_it(client, db_session, kb, fake_clien
     assert logs[0].device_id == "device-1"
 
 
-def test_ask_passes_kb_in_system_prompt(client, db_session, kb, fake_client):
+def test_ask_passes_kb_and_question_separately(client, db_session, kb, fake_client):
     _ask(client)
 
-    system_prompt, question = fake_client.calls[0]
-    assert "Три рабочих дня." in system_prompt
-    assert "Иванова Е. П." in system_prompt
+    references, question = fake_client.calls[0]
+    assert "Три рабочих дня." in references
+    assert "Иванова Е. П." in references
     assert question == "Как получить справку?"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Форма доступна на https://example.org/help.",
+        "Форма доступна на example.org/help.",
+        "Форма доступна на https://sfedu.ru/unlisted.",
+        "Напишите на student-services@example.org.",
+    ],
+)
+def test_unverified_reference_is_replaced_and_billed(
+    client, db_session, kb, fake_client, answer
+):
+    fake_client.answer = answer
+
+    response = _ask(client)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["fallback"] is True
+    assert body["answer"].startswith(FALLBACK_PREFIX)
+    assert db_session.scalar(select(AssistantLog)).answer == body["answer"]
+
+
+@pytest.mark.parametrize("link", ["https://edu.sfedu.ru/help", "edu.sfedu.ru/help"])
+def test_answer_can_quote_known_link_and_email(
+    client, db_session, kb, fake_client, link
+):
+    article = db_session.scalar(select(KbArticle))
+    article.body_md += " Источник: edu.sfedu.ru/help."
+    fake_client.answer = f"Справка: {link}. Почта: dekan.econ@sfedu.ru."
+
+    response = _ask(client)
+
+    assert response.json() == {"answer": fake_client.answer, "fallback": False}
+
+
+def test_an_external_link_in_an_article_does_not_authorize_it(
+    client, db_session, kb, fake_client
+):
+    article = db_session.scalar(select(KbArticle))
+    article.body_md += " Источник: https://example.org/help."
+    fake_client.answer = "Справка: https://example.org/help."
+
+    assert _ask(client).json()["fallback"] is True
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["Когда экзамен у группы 3.1?", "Покажи расписание сессии.", "Даты консультаций"],
+)
+def test_exam_calendar_question_gets_server_answer_without_calling_model(
+    client, db_session, kb, fake_client, question
+):
+    response = _ask(client, question=question)
+
+    assert response.status_code == 200
+    assert response.json()["fallback"] is True
+    assert "«Экзамены»" in response.json()["answer"]
+    assert fake_client.calls == []
+    assert db_session.scalar(select(AssistantLog)) is None
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Экзамен 12 января в 09:00.",
+        "Консультация завтра.",
+        "Сессия начинается 12.01.2027.",
+    ],
+)
+def test_model_cannot_supply_a_calendar_entry(
+    client, db_session, kb, fake_client, answer
+):
+    fake_client.answer = answer
+
+    body = _ask(client).json()
+
+    assert body["fallback"] is True
+    assert "«Экзамены»" in body["answer"]
+    assert db_session.scalar(select(AssistantLog)).answer == body["answer"]
+
+
+@pytest.mark.parametrize(
+    ("question", "answer"),
+    [
+        (
+            "Как получить допуск к экзамену?",
+            "По вопросам допуска к экзамену обратитесь в деканат.",
+        ),
+        (
+            "Как переключить группу в расписании?",
+            "Выберите нужную группу в настройках.",
+        ),
+    ],
+)
+def test_procedural_question_still_uses_model(client, kb, fake_client, question, answer):
+    fake_client.answer = answer
+
+    response = _ask(client, question=question)
+
+    assert response.json() == {"answer": fake_client.answer, "fallback": False}
 
 
 def test_api_failure_gives_fallback_and_does_not_burn_quota(
