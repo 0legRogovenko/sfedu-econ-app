@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from datetime import timedelta
 from functools import lru_cache
 
@@ -14,7 +15,13 @@ from src.services.assistant import (
     AssistantClient,
     build_client,
     build_fallback_answer,
-    build_system_prompt,
+    build_reference_context,
+)
+from src.services.assistant_policy import (
+    SCHEDULE_ANSWER,
+    has_schedule_claim,
+    has_verified_references,
+    is_schedule_question,
 )
 
 router = APIRouter()
@@ -59,6 +66,9 @@ def ask(
     db: Session = Depends(get_db),
     assistant: AssistantClient | None = Depends(get_assistant_client),
 ):
+    if is_schedule_question(payload.question):
+        return AskResponse(answer=SCHEDULE_ANSWER, fallback=True)
+
     if _questions_last_24h(db, payload.device_id) >= settings.assistant_daily_limit:
         raise HTTPException(
             status_code=429,
@@ -87,18 +97,28 @@ def ask(
 
     # Ключа нет — вызова не будет, значит и оплаты тоже
     result = AskResult(text=None, billed=False)
+    articles: Sequence[KbArticle] = ()
     if assistant is not None:
         articles = db.scalars(select(KbArticle).order_by(KbArticle.slug)).all()
         result = assistant.ask(
-            build_system_prompt(articles, contacts), payload.question
+            build_reference_context(articles, contacts), payload.question
         )
+
+    answer = result.text
+    fallback = True
+    if answer is None or not has_verified_references(answer, articles, contacts):
+        answer = build_fallback_answer(contacts)
+        if not has_verified_references(answer, (), contacts):
+            answer = build_fallback_answer(())
+    elif has_schedule_claim(answer, payload.question):
+        answer = SCHEDULE_ANSWER
+    else:
+        fallback = False
 
     # Квоту тратит любой оплаченный вызов, а не только удачный: отказ модели
     # и пустой ответ стоят денег ровно столько же, и без записи в лог ими
     # можно было бы жечь бюджет мимо rate-limit'а. Сбой на нашей стороне
     # (API лёг, ключа нет) вызова не стоил — лимит студента он не съедает.
-    answer = result.text if result.text is not None else build_fallback_answer(contacts)
-
     if result.billed:
         # В лог кладём то, что реально ушло студенту: логи остаются честной
         # историей и сигналом «каких статей не хватает в базе знаний»
@@ -109,7 +129,7 @@ def ask(
         )
         db.commit()
 
-    return AskResponse(answer=answer, fallback=result.text is None)
+    return AskResponse(answer=answer, fallback=fallback)
 
 
 @router.delete("/assistant/data")

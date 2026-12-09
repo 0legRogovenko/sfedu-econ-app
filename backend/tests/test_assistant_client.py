@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 from src.config import settings
-from src.services.assistant import AskResult, ClaudeClient, build_client
+from src.services.assistant import INSTRUCTION, AskResult, ClaudeClient, build_client
 
 
 class FakeBlock:
@@ -57,22 +57,34 @@ def _clear_client_cache():
 def test_ask_returns_text_and_passes_question():
     client, fake = make_client()
 
-    result = client.ask("system", "Как получить справку?")
+    result = client.ask('{"articles": []}', "Как получить справку?")
 
     assert result == AskResult(text="Ответ модели.", billed=True)
     assert fake.kwargs["messages"] == [
-        {"role": "user", "content": "Как получить справку?"}
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "text",
+                    "text": '{"articles": []}',
+                    "cache_control": {"type": "ephemeral"},
+                },
+                {"type": "text", "text": "Как получить справку?"},
+            ],
+        }
     ]
 
 
-def test_ask_marks_system_prompt_for_prompt_caching():
+def test_system_instruction_is_constant_for_different_references_and_questions():
     client, fake = make_client()
 
-    client.ask("system prompt", "q")
-
+    client.ask('{"articles": ["Материал А"]}', "Вопрос А")
     system = fake.kwargs["system"]
-    assert system[0]["text"] == "system prompt"
-    assert system[0]["cache_control"] == {"type": "ephemeral"}
+    client.ask('{"articles": ["Материал Б"]}', "Вопрос Б")
+
+    assert system == fake.kwargs["system"] == INSTRUCTION
+    assert "Материал" not in INSTRUCTION
+    assert "Вопрос А" not in INSTRUCTION
 
 
 def test_ask_uses_model_from_settings(monkeypatch):
